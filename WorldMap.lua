@@ -667,6 +667,7 @@ local function BuildPanel()
     title:SetText("Wormhole")
     f.net = f:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
     f.net:SetPoint("TOPRIGHT", -12, -14)
+    ns.NetHover(f, f.net)
 
     f.kinds = {}
     -- Three across; the width is set at each draw, when the panel has its size.
@@ -680,8 +681,11 @@ local function BuildPanel()
     split:SetSize(1, 18)
     split:SetPoint("RIGHT", f.kinds.P, "LEFT", -8, 0)
     split:SetColorTexture(1, 1, 1, 0.25)
+    local kindTips = { S = L["Warlocks who summon you to where they stand."], W = L["Summons asked for to a chosen spot. Warlocks accept them here."],
+        P = L["Mages who open a portal to a city."] }
     for kind, button in pairs(f.kinds) do
         button:SetWidth(86)
+        ns.Tip(button, nil, kindTips[kind])
         button:SetScript("OnClick", function()
             if ns.db.view ~= kind then ns.selected = nil end
             picking, draft = nil, nil
@@ -695,6 +699,9 @@ local function BuildPanel()
     f.filter = Button(f, L["Filter"])
     f.filter:SetWidth(100)
     f.filter:SetPoint("TOPRIGHT", -10, -64)
+    ns.Tip(f.filter, nil, function()
+        return ns.db.view == "W" and L["Zones and places whose requests alert you."] or L["Sorting and the highest fee listed."]
+    end)
     f.filter:SetScript("OnClick", function(self)
         if ns.db.view == "W" then WatchMenu(self) else FilterMenu(self) end
     end)
@@ -750,6 +757,8 @@ local function BuildPanel()
     local goldMark, silverMark
     f.gold, goldMark = Coin(34, 2, "Gold", rewardLabel, 14)
     f.silver, silverMark = Coin(28, 2, "Silver", goldMark, 10)
+    ns.Tip(f.gold, L["Reward"], L["What you pay the warlock who summons you."])
+    ns.Tip(f.silver, L["Reward"], L["What you pay the warlock who summons you."])
     reward:Hide()
     f.note:SetPoint("RIGHT", -2, 0)
     f.note:SetJustifyH("LEFT")
@@ -758,6 +767,13 @@ local function BuildPanel()
     f.request = Button(detail)
     f.request:SetPoint("TOPLEFT", 0, -78)
     f.request:SetPoint("RIGHT")
+    ns.Tip(f.request, nil, function(self)
+        local text = self:GetText()
+        if text == L["Request Summon"] then return L["Asks this warlock to summon you."] end
+        if text == L["Cancel Request"] then return L["Withdraws your request."] end
+        if text == L["Post Request"] then return L["Sends your request to warlocks nearby or watching the spot."] end
+        return L["Takes the request. You summon the player to the spot."]
+    end)
     f.request:SetScript("OnClick", function()
         if ns.db.view == "W" then
             local entry = ns.selected and ns.wanted[ns.selected]
@@ -795,6 +811,7 @@ local function BuildPanel()
             button:SetPoint("TOPRIGHT", 0, y)
             button:SetPoint("LEFT", detail, "CENTER", 2, 0)
         end
+        ns.Tip(button, nil, L["Asks this mage for the portal."])
         button:SetScript("OnClick", function(self)
             if ns.selected then ns.Request(ns.selected, "P", self.id) end
             seen = ""
@@ -806,6 +823,9 @@ local function BuildPanel()
     f.pick = Button(f, L["Pick Destination"])
     f.pick:SetPoint("BOTTOMLEFT", 10, 10)
     f.pick:SetPoint("RIGHT", f, "CENTER", -2, 0)
+    ns.Tip(f.pick, nil, function()
+        return (picking or draft) and L["Drops the picked spot."] or L["Ask for a summon to a spot: click it on a zone map."]
+    end)
     f.pick:SetScript("OnClick", function()
         if picking or draft then
             picking, draft = nil, nil
@@ -818,6 +838,7 @@ local function BuildPanel()
     local mine = Button(f, L["My Offer"])
     mine:SetPoint("BOTTOMRIGHT", -10, 10)
     mine:SetPoint("LEFT", f, "CENTER", 2, 0)
+    ns.Tip(mine, nil, L["Opens your offer and its settings."])
     mine:SetScript("OnClick", function() ns.ToggleWindow(true) end)
     f.mine = mine
 

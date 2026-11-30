@@ -18,6 +18,7 @@ local L = ns.L
 
 local PREFIX = "Wormhole"
 local CHANNEL = "WormholeNet"
+ns.NET_CHANNEL = CHANNEL
 local BEAT = 60            -- seconds between offer broadcasts
 local EDIT_GAP = 5         -- soonest rebroadcast after an edit or move
 local ANSWER_GAP = 20      -- a query is answered only when the last broadcast is older
@@ -70,13 +71,22 @@ end
 
 local function Send(msg, dist, target)
     local ok, result = pcall(C_ChatInfo.SendAddonMessage, PREFIX, msg, dist, target)
-    return ok and (result == nil or result == true or result == 0)
+    return ok and (result == nil or result == true or result == 0), result
 end
 ns.Send = Send
 
+local fails, lastCode = 0, nil
+local notice               -- how the server answered the join when it kept us out
+
 local function Broadcast(msg)
     local id = ChannelID()
-    if id then ns.net.refused = not Send(msg, "CHANNEL", id) end
+    if id then
+        local sent, code = Send(msg, "CHANNEL", id)
+        -- One throttled message is not a lost channel.
+        fails = sent and 0 or fails + 1
+        lastCode = code
+        ns.net.refused = fails >= 2
+    end
     if not IsInInstance() then Send(msg, "YELL") end
 end
 ns.Broadcast = Broadcast
@@ -187,7 +197,11 @@ local function Prune(now)
         if now - time > REPLY_GAP then replied[name] = nil end
     end
     -- Calls are for a clicker on duty only.
-    if next(ns.calls) and not (ns.char.kind == "C" and ns.IsLive()) then
+    if ns.clickJob and not IsInGroup() and now - ns.clickJob > 60 then
+        ns.clickJob = nil
+        changed = true
+    end
+    if next(ns.calls) and not ns.ClickerDuty() then
         for name in pairs(ns.calls) do ns.calls[name] = nil end
         changed = true
     end
@@ -202,13 +216,18 @@ local function Prune(now)
     return changed
 end
 
+local function Wants()
+    return ns.Browsing() or ns.IsLive() or ns.WantsChannel()
+end
+
 local function Channel(now)
-    local want = ns.Browsing() or ns.IsLive() or ns.WantsChannel()
+    local want = Wants()
     local id = ChannelID()
     if want then
         idleSince = nil
         if id and not ns.net.joined then
             ns.net.joined, ns.net.since = true, now
+            notice, fails, ns.net.refused = nil, 0, false
             HideChannel()
             lastSent = 0
             ns.WantedJoined()
@@ -476,7 +495,7 @@ end
 
 -- Clicker: a warlock calls. Only heard while the clicker service is on, ungrouped and in range.
 local function OnCall(name, pay, map, x, y, test)
-    if ns.char.kind ~= "C" or not ns.IsLive() or IsInGroup() then return end
+    if not ns.ClickerDuty() or IsInGroup() then return end
     if test == "1" and not ns.testMode then return end
     pay, map, x, y = tonumber(pay), tonumber(map), tonumber(x), tonumber(y)
     if not (pay and map and x and y) or pay < 0 or x < 0 or x > 10000 or y < 0 or y > 10000 then return end
@@ -516,6 +535,7 @@ local function OnCallReply(name, accepted)
     if accepted then
         ns.Print(("%s: %s %s"):format(name, L["Accepted"], ns.Money(call.pay)))
         ns.Log(name, "A", "P", call.pay)
+        ns.clickJob = GetTime()
         -- One job at a time.
         for other in pairs(ns.calls) do ns.calls[other] = nil end
     else
@@ -681,10 +701,50 @@ local function OnMessage(msg, dist, sender)
 end
 
 function ns.NetStatus()
-    if ns.net.joined and not ns.net.refused then return L["Connected"], 0.25, 1, 0.25 end
+    if ns.net.joined and not ns.net.refused then return L["Connected"], 0.25, 1, 0.25, "ON" end
+    -- The channel is left when nothing needs it.
+    if not ns.net.joined and not Wants() then return L["Idle"], 0.6, 0.6, 0.6, "IDLE" end
     -- The join was asked for and did not happen: offers still travel in yell range.
-    if ns.net.joined or (lastJoin > 0 and GetTime() - lastJoin > 8) then return L["Nearby Only"], 1, 0.5, 0.25 end
-    return L["Connecting"], 0.6, 0.6, 0.6
+    if ns.net.joined or (lastJoin > 0 and GetTime() - lastJoin > 8) then return L["Nearby Only"], 1, 0.5, 0.25, "NEAR" end
+    return L["Connecting"], 0.6, 0.6, 0.6, "JOIN"
+end
+
+local function ChannelsFull()
+    if not GetChannelList then return false end
+    local list = { pcall(GetChannelList) }
+    return (#list - 1) / 3 >= (MAX_WOW_CHAT_CHANNELS or 10)
+end
+
+local function Throttled(code)
+    local codes = Enum and Enum.SendAddonMessageResult
+    if not codes then return false end
+    return code == codes.AddonMessageThrottle or code == codes.ChannelThrottle
+end
+
+-- Why the status reads as it does, and what helps: lines for a tooltip.
+function ns.NetReason()
+    local _, _, _, _, state = ns.NetStatus()
+    if state == "ON" then return { L["Offers reach the whole realm."] } end
+    if state == "IDLE" then return { L["Connects when the map tab is open or an offer is up."] } end
+    if state == "JOIN" then return { L["Joining the Wormhole channel."] } end
+    local why
+    if ns.net.joined then
+        if Throttled(lastCode) then
+            why = L["The server is throttling messages. This clears itself."]
+        else
+            why = L["The server refused the message."]
+            if type(lastCode) == "number" then why = ("%s (%d)"):format(why, lastCode) end
+        end
+    elseif notice == "WRONG_PASSWORD" then
+        why = L["The channel is locked with a password."]
+    elseif notice == "BANNED" then
+        why = L["You are banned from the channel."]
+    elseif ChannelsFull() then
+        why = L["Your channel list is full. Leave a channel."]
+    else
+        why = L["Could not join the channel. Try: /join %s"]:format(CHANNEL)
+    end
+    return { why, L["Offers still reach players in yell range."] }
 end
 
 function ns.StartNet()
@@ -692,8 +752,18 @@ function ns.StartNet()
     local frame = CreateFrame("Frame")
     frame:RegisterEvent("CHAT_MSG_ADDON")
     frame:RegisterEvent("CHAT_MSG_SYSTEM")
-    frame:SetScript("OnEvent", function(_, event, prefix, msg, dist, sender)
+    frame:RegisterEvent("CHAT_MSG_CHANNEL_NOTICE")
+    frame:SetScript("OnEvent", function(_, event, prefix, msg, dist, sender, _, _, _, _, base)
         if event == "CHAT_MSG_SYSTEM" then return OnSystem(prefix) end
+        if event == "CHAT_MSG_CHANNEL_NOTICE" then
+            -- prefix is the notice here, sender the numbered channel name.
+            if (type(base) == "string" and base:find(CHANNEL, 1, true)) or (type(sender) == "string" and sender:find(CHANNEL, 1, true)) then
+                local joined = prefix == "YOU_JOINED" or prefix == "YOU_CHANGED" or prefix == "YOU_LEFT"
+                notice = not joined and prefix or nil
+                ns.Refresh()
+            end
+            return
+        end
         if prefix == PREFIX and type(msg) == "string" and type(sender) == "string" then OnMessage(msg, dist, sender) end
     end)
     if ChatFrame_AddMessageEventFilter then

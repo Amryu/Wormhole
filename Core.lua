@@ -55,9 +55,11 @@ ns.charDefaults = {
     note = "",
     clickerPay = 0,
     range = 300,
+    alsoClicker = false,    -- a warlock or mage takes clicker jobs beside the own offer
     autoInvite = false,
     autoClickers = true,
     portalsOff = {},
+    adTargets = { TRADE = true, SERVICES = true, GENERAL = false, YELL = false },
 }
 
 ns.offers = {}
@@ -73,6 +75,31 @@ function ns.FitBackdrop(texture, width, height)
         local half = height / width / 2
         texture:SetTexCoord(0, 1, 0.5 - half, 0.5 + half)
     end
+end
+
+-- A tooltip for a control: its name and one line on what it does. Either may be a function of the control;
+-- without a title the control's own text is used.
+function ns.Tip(widget, title, text)
+    widget:SetScript("OnEnter", function(self)
+        local head = type(title) == "function" and title(self) or title or (self.GetText and self:GetText())
+        local body = type(text) == "function" and text(self) or text
+        if not head or head == "" then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine(head, 1, 1, 1)
+        if body then GameTooltip:AddLine(body, 1, 0.82, 0, true) end
+        GameTooltip:Show()
+    end)
+    widget:SetScript("OnLeave", function() GameTooltip:Hide() end)
+end
+
+-- The same for a text label, which has no mouse of its own: a frame lies over it.
+function ns.TipLabel(parent, label, title, text)
+    local hit = CreateFrame("Frame", nil, parent)
+    hit:SetAllPoints(label)
+    hit:EnableMouse(true)
+    ns.Tip(hit, title, text)
+    label.hit = hit
+    return hit
 end
 
 function ns.Print(msg)
@@ -331,6 +358,14 @@ function ns.Suspended()
     if ns.db.autoInstance and IsInInstance() then return "INSTANCE" end
     if not ns.PlayerPos() and not lastPos then return "NOPOS" end
     if ns.char.kind == "P" and #ns.OfferedPortals() == 0 then return "NODEST" end
+    if ns.char.kind == "S" and not ns.testMode and not ns.Known(ns.SUMMON_SPELL) then return "NOSPELL" end
+    -- Hired as a clicker: in that group nobody can be invited.
+    if ns.clickJob and ns.char.kind ~= "C" and IsInGroup() then return "JOB" end
+end
+
+-- Whether calls for clickers are heard: the clicker service, or a warlock or mage who takes jobs too.
+function ns.ClickerDuty()
+    return (ns.char.kind == "C" or ns.char.alsoClicker) and ns.IsLive()
 end
 
 function ns.IsLive()
@@ -367,6 +402,8 @@ local function ClassKind(kind)
     local _, class = UnitClass("player")
     local own = class == "WARLOCK" and "S" or class == "MAGE" and "P" or "C"
     if kind == "C" or kind == own then return kind end
+    -- A warlock without the ritual or a mage without a portal starts as a clicker.
+    if own == "S" and not ns.Known(ns.SUMMON_SPELL) or own == "P" and #ns.KnownPortals() == 0 then own = "C" end
     return own, true
 end
 
@@ -421,6 +458,128 @@ function ns.AddTestRequests()
         if map then ns.calls.Test1 = { name = "Test1", pay = 5000, map = map, x = x, y = y, dist = 40, time = now + 100000, fake = true } end
     end
     ns.Alert()
+end
+
+-- Advert -------------------------------------------------------------------
+-- A chat line for the own offer, built from a template the player may change.
+
+ns.AD_DEFAULT = "Wormhole: {service} ({dest}) - {zone} - {fee} - {note}"
+ns.AD_TEMPLATE_MAX = 160
+ns.AD_WAIT = 10
+ns.AD_TARGETS = { "TRADE", "SERVICES", "GENERAL", "YELL" }
+-- Server channels are told apart by an ID that is the same in every language. The slot is where an
+-- untouched client keeps them, for a client that does not tell the ID.
+local AD_ZONE = { GENERAL = { 1, 1 }, TRADE = { 2, 2 }, SERVICES = { 42, 4 } }
+
+-- Money without the coin icons, which chat does not take.
+function ns.MoneyText(copper)
+    copper = math.floor((copper or 0) + 0.5)
+    if copper <= 0 then return L["Free"] end
+    local parts = {}
+    local gold, silver, rest = math.floor(copper / 10000), math.floor(copper % 10000 / 100), copper % 100
+    if gold > 0 then parts[#parts + 1] = gold .. (GOLD_AMOUNT_SYMBOL or "g") end
+    if silver > 0 then parts[#parts + 1] = silver .. (SILVER_AMOUNT_SYMBOL or "s") end
+    if rest > 0 then parts[#parts + 1] = rest .. (COPPER_AMOUNT_SYMBOL or "c") end
+    return table.concat(parts, " ")
+end
+
+function ns.AdTemplate()
+    local text = ns.char.adText
+    return text and text ~= "" and text or ns.AD_DEFAULT
+end
+
+function ns.AdText(template)
+    local char = ns.char
+    local kind = char.kind
+    local dests = {}
+    if kind == "P" then
+        for _, id in ipairs(ns.OfferedPortals()) do dests[#dests + 1] = ns.PortalName(id) end
+    end
+    local map = ns.PlayerPos()
+    local values = {
+        service = ns.KindName(kind),
+        dest = table.concat(dests, ", "),
+        zone = map and ns.MapName(map) or (GetZoneText and GetZoneText()) or "",
+        fee = ns.MoneyText(math.min(char.fee[kind] or 0, ns.FEE_MAX)),
+        note = char.note or "",
+    }
+    local text = (template or ns.AdTemplate()):gsub("{(%a+)}", function(key) return values[key:lower()] end)
+    -- Chat takes no escape codes or line breaks, and an empty placeholder leaves its separators behind.
+    text = text:gsub("[|\r\n]", " "):gsub("%(%s*%)", " "):gsub("%s+", " ")
+    for _ = 1, 4 do text = text:gsub("%- %-", "-") end
+    text = text:gsub(" ([,%.;])", "%1"):gsub("^[%s,;%-]+", ""):gsub("[%s,;:%-]+$", "")
+    if not text:lower():find("wormhole", 1, true) then text = "Wormhole: " .. text end
+    -- At most 255 bytes, cut between characters.
+    if #text > 255 then
+        local cut = 255
+        while cut > 0 and text:byte(cut + 1) and text:byte(cut + 1) >= 128 and text:byte(cut + 1) < 192 do cut = cut - 1 end
+        text = text:sub(1, cut)
+    end
+    return text
+end
+
+function ns.AdTargetName(target)
+    if target == "TRADE" then return TRADE or "Trade" end
+    if target == "GENERAL" then return GENERAL or "General" end
+    if target == "YELL" then return YELL or "Yell" end
+    return L["Services"]
+end
+
+-- The chat slot of a server channel, or nil when the player is not in it right now.
+function ns.AdChannel(target)
+    local zone = AD_ZONE[target]
+    if not zone then return end
+    local info = C_ChatInfo and C_ChatInfo.GetChannelInfoFromIdentifier
+    if info and GetChannelList then
+        local list = { GetChannelList() }
+        local told = false
+        for index = 1, #list, 3 do
+            local ok, channel = pcall(info, tostring(list[index]))
+            local id = ok and type(channel) == "table" and channel.zoneChannelID
+            if type(id) == "number" and id > 0 then told = true end
+            if id == zone[1] then
+                if list[index + 2] then return end
+                return list[index]
+            end
+        end
+        -- IDs were told and this one is not among them: not in the channel.
+        if told then return end
+    end
+    if not GetChannelName then return end
+    local id, name = GetChannelName(zone[2])
+    if id and id > 0 and name ~= ns.NET_CHANNEL then return id end
+end
+
+function ns.AdWaiting()
+    return ns.adTime ~= nil and GetTime() - ns.adTime < ns.AD_WAIT
+end
+
+-- Posts the advert where it is ticked. Returns the names it went to and the channels that were missing.
+-- Channel chat needs a key press or click, so this only works from a button.
+function ns.PostAd()
+    local sent, missing = {}, {}
+    if ns.AdWaiting() then return sent, missing end
+    local send = C_ChatInfo and C_ChatInfo.SendChatMessage or SendChatMessage
+    local text = ns.AdText()
+    for _, target in ipairs(ns.AD_TARGETS) do
+        if ns.char.adTargets[target] then
+            local name = ns.AdTargetName(target)
+            if target == "YELL" then
+                send(text, "YELL")
+                sent[#sent + 1] = name
+            else
+                local id = ns.AdChannel(target)
+                if id then
+                    send(text, "CHANNEL", nil, id)
+                    sent[#sent + 1] = name
+                else
+                    missing[#missing + 1] = name
+                end
+            end
+        end
+    end
+    if #sent > 0 then ns.adTime = GetTime() end
+    return sent, missing
 end
 
 -- Lists --------------------------------------------------------------------

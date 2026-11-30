@@ -33,7 +33,10 @@ local orb
 
 local function Waiting()
     local count = 0
-    for _ in pairs(ns.char.kind == "C" and ns.calls or ns.incoming) do count = count + 1 end
+    if ns.char.kind ~= "C" then
+        for _ in pairs(ns.incoming) do count = count + 1 end
+    end
+    for _ in pairs(ns.calls) do count = count + 1 end
     for _, job in ipairs(ns.Jobs()) do
         if job.lock == ns.me then count = count + 1 end
     end

@@ -13,7 +13,11 @@ local frame
 local function Entries()
     local clicker = ns.char.kind == "C"
     local list = {}
-    for _, entry in pairs(clicker and ns.calls or ns.incoming) do list[#list + 1] = { type = clicker and "call" or "in", entry = entry, time = entry.time } end
+    -- A warlock or mage who takes clicker jobs has both.
+    if not clicker then
+        for _, entry in pairs(ns.incoming) do list[#list + 1] = { type = "in", entry = entry, time = entry.time } end
+    end
+    for _, entry in pairs(ns.calls) do list[#list + 1] = { type = "call", entry = entry, time = entry.time } end
     table.sort(list, function(a, b)
         if a.time ~= b.time then return a.time < b.time end
         return a.entry.name < b.entry.name
@@ -99,6 +103,7 @@ function ns.UpdateRequests()
 
     -- Warlock: clickers at hand, and the call for more.
     frame.clickers:SetShown(warlock)
+    frame.clickers.hit:SetShown(warlock)
     frame.call:SetShown(warlock)
     if warlock then
         local ready = offer.ready or 0
@@ -195,6 +200,18 @@ local function Build()
             elseif row.type == "in" then ns.Answer(row.name, true) end
             ns.UpdateRequests()
         end)
+        ns.Tip(row.accept, nil, function()
+            if row.type == "call" then return L["Offers your help. The warlock invites you."] end
+            if row.type == "want" then return L["Takes the request. You summon the player to the spot."] end
+            if row.type == "job" then return L["Invites the player."] end
+            return L["Accepts and invites the player."]
+        end)
+        ns.Tip(row.decline, nil, function()
+            if row.type == "call" or row.type == "want" then return L["Hides it from your list."] end
+            if row.type == "job" then return L["Marks the summon as done."] end
+            if row.type == "own" then return L["Withdraws your request."] end
+            return L["Turns the request down."]
+        end)
         row:EnableMouse(true)
         row:SetScript("OnEnter", RowTip)
         row:SetScript("OnLeave", GameTooltip_Hide)
@@ -207,14 +224,17 @@ local function Build()
 
     f.clickers = f:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     f.clickers:SetPoint("BOTTOMLEFT", 8, 39)
+    ns.TipLabel(f, f.clickers, L["Clickers"], L["Group members close enough to help. A summon needs two."])
     f.call = Button(f, 150)
     f.call:SetPoint("BOTTOMRIGHT", -8, 34)
+    ns.Tip(f.call, L["Request Clickers"], L["Asks clickers in range for the missing helpers."])
     f.call:SetScript("OnClick", function()
         ns.CallClickers()
         ns.UpdateRequests()
     end)
     f.declineAll = Button(f, 120, L["Decline All"])
     f.declineAll:SetPoint("BOTTOMLEFT", 8, 6)
+    ns.Tip(f.declineAll, nil, L["Turns down every waiting request."])
     f.declineAll:SetScript("OnClick", function()
         ns.DeclineAll()
         ns.UpdateRequests()
@@ -222,6 +242,7 @@ local function Build()
     -- Switching the service off declines everything that waits.
     f.off = Button(f, 120)
     f.off:SetPoint("BOTTOMRIGHT", -20, 6)
+    ns.Tip(f.off, nil, L["Starts or stops your service."])
     f.off:SetScript("OnClick", function()
         ns.SetActive(not ns.char.active)
         ns.UpdateRequests()

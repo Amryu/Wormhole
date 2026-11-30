@@ -807,4 +807,108 @@ do
     Check(("No player named 'Lock' is currently playing."):match(pattern) == "Lock", "logged-off notice is read")
 end
 
+-- A warlock or mage takes clicker jobs beside the own offer; a warlock without the ritual offers nothing.
+do
+    local caller = NewClient("Caller", "WARLOCK", { [698] = true })
+    local both = NewClient("Both", "WARLOCK", { [698] = true })
+    local magus = NewClient("Magus", "MAGE", { [10059] = true })
+    local novice = NewClient("Novice", "WARLOCK", {})
+    Advance(13)
+    Check(novice.ns.char.kind == "C", "a warlock without the ritual starts as a clicker")
+    novice.ns.char.kind = "S"
+    for _, c in ipairs({ caller, both, magus, novice }) do c.ns.SetActive(true) end
+    Advance(8)
+    Check(novice.ns.Suspended() == "NOSPELL" and caller.ns.offers.Novice == nil, "and has no summoning offer")
+    caller.ns.CallClickers()
+    Check(both.ns.calls.Caller == nil and magus.ns.calls.Caller == nil, "a provider hears no call unasked")
+    caller.ns.EndCall()
+    both.ns.char.alsoClicker, magus.ns.char.alsoClicker = true, true
+    caller.ns.CallClickers()
+    Check(both.ns.calls.Caller ~= nil and magus.ns.calls.Caller ~= nil, "a warlock and a mage hear it with clicker jobs on")
+    Check(caller.ns.offers.Both ~= nil, "the own offer stays up meanwhile")
+    both.ns.Apply("Caller")
+    Check(caller.invited[#caller.invited] == "Both", "and is invited")
+    both.group, both.follower = { "Caller" }, true
+    Advance(3)
+    Check(both.ns.Suspended() == "JOB" and caller.ns.offers.Both == nil, "the own offer pauses during the job")
+    both.group, both.follower = {}, false
+    Advance(70)
+    Check(both.ns.Suspended() == nil and caller.ns.offers.Both ~= nil, "and returns after it")
+    for _, c in ipairs({ caller, both, magus, novice }) do c.ns.SetActive(false) end
+    Advance(3)
+end
+
+-- The connection label explains itself.
+do
+    local c = buyer
+    local send = c.env.C_ChatInfo.SendAddonMessage
+    c.browsing = true
+    Advance(40)
+    Check(select(5, ns.NetStatus()) == "ON" and #ns.NetReason() == 1, "connected, one line")
+    c.env.C_ChatInfo.SendAddonMessage = function(_, _, dist) return dist == "CHANNEL" and 3 or 0 end
+    c.env.Enum = { SendAddonMessageResult = { AddonMessageThrottle = 3, ChannelThrottle = 8 } }
+    ns.Broadcast("Q")
+    Check(select(5, ns.NetStatus()) == "ON", "one throttled message keeps the status")
+    ns.Broadcast("Q")
+    Check(select(5, ns.NetStatus()) == "NEAR" and ns.NetReason()[1]:find("throttling", 1, true) ~= nil, "two say why")
+    c.env.C_ChatInfo.SendAddonMessage = send
+    ns.Broadcast("Q")
+    Check(select(5, ns.NetStatus()) == "ON", "a sent message clears it")
+    c.browsing = false
+    local idle = true
+    for _ = 1, 200 do
+        Advance(1)
+        if select(5, ns.NetStatus()) == "NEAR" then idle = false end
+    end
+    Check(idle, "leaving the channel when idle is not a lost connection")
+end
+
+-- The advert: text from the template, channels found by their server ID.
+do
+    local c = NewClient("Adman", "MAGE", { [10059] = true, [11416] = true })
+    local ns, env = c.ns, c.env
+    ns.char.fee.P = 25000
+    ns.char.note = "tips welcome"
+    Check(ns.AdText() == "Wormhole: Portals (City10059, City11416) - The Barrens - 2g 50s - tips welcome", "standard advert: " .. ns.AdText())
+    ns.char.note = ""
+    ns.char.fee.P = 0
+    Check(ns.AdText() == "Wormhole: Portals (City10059, City11416) - The Barrens - Free", "empty note leaves no separator")
+    ns.char.kind = "C"
+    Check(ns.AdText() == "Wormhole: Clicker - The Barrens - Free", "no destinations, no brackets: " .. ns.AdText())
+    ns.char.adText = "{service} for {fee}|cff, {NOTE}"
+    Check(ns.AdText() == "Wormhole: Clicker for Free cff", "own template is branded and cleaned: " .. ns.AdText())
+    ns.char.adText = ("ä"):rep(200)
+    Check(#ns.AdText() <= 255 and #ns.AdText() % 2 == 0, "cut to 255 bytes between characters")
+    ns.char.adText = nil
+
+    -- Slots: 1 General, 2 a custom channel, 3 Trade (inactive), 6 Services.
+    local zoneIDs = { ["1"] = 1, ["2"] = 0, ["3"] = 2, ["6"] = 42 }
+    env.GetChannelList = function() return 1, "General", false, 2, "Custom", false, 3, "Trade", true, 6, "Services", false end
+    env.C_ChatInfo.GetChannelInfoFromIdentifier = function(id) return { zoneChannelID = zoneIDs[id] } end
+    Check(ns.AdChannel("GENERAL") == 1 and ns.AdChannel("SERVICES") == 6, "channels are found where they are")
+    Check(ns.AdChannel("TRADE") == nil, "an inactive channel is not posted to")
+
+    local posts = {}
+    env.SendChatMessage = function(text, kind, _, id) posts[#posts + 1] = ("%s %s %s"):format(kind, tostring(id), text) end
+    ns.char.adTargets.YELL = true
+    local sent, missing = ns.PostAd()
+    Check(#posts == 2 and posts[1]:find("^CHANNEL 6 Wormhole") and posts[2]:find("^YELL nil Wormhole"), "posted to services and yell")
+    Check(#sent == 2 and #missing == 1 and missing[1] == "Trade", "the missing channel is named")
+    ns.PostAd()
+    Check(#posts == 2, "a second post has to wait")
+    Advance(11)
+    ns.PostAd()
+    Check(#posts == 4, "and goes out after the wait")
+
+    -- A client that does not tell the server ID: the standard slots, never the addon's own channel.
+    env.C_ChatInfo.GetChannelInfoFromIdentifier = nil
+    env.GetChannelName = function(slot) return slot == 2 and 2 or slot == 4 and 4 or 0, slot == 4 and ns.NET_CHANNEL or "Trade" end
+    Check(ns.AdChannel("TRADE") == 2 and ns.AdChannel("SERVICES") == nil, "fallback slots")
+
+    -- The window builds and the button posts.
+    ns.ToggleWindow(true)
+    Check(ns.WindowShown(), "window with the advert row opens")
+    clients.Adman = nil
+end
+
 print(("%d checks passed"):format(passed))
